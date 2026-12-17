@@ -119,8 +119,8 @@ export async function sendHolidayClosureTest(testPhone: string): Promise<SendBro
   const phone = testPhone?.trim()
   if (!phone) return { ok: false, error: 'Enter a test phone number first.' }
 
-  // No header image and no button for this template (static text header + static
-  // quick-reply). A single test number needs no prioritisation.
+  // No header image and no button for this template (static text header, no
+  // quick-reply after re-review). A single test number needs no prioritisation.
   return sendBroadcastNow({
     ...HOLIDAY_CLOSURE_CAMPAIGN,
     title: `${HOLIDAY_CLOSURE_CAMPAIGN.title} (test)`,

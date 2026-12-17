@@ -3,8 +3,9 @@
 // components/broadcasts/HolidayNotice.tsx
 // Admin control for the holiday closure notice (olu_holiday_closure_dec2026).
 // Mirrors SendToAll (test-to-me, typed-confirmation send-to-all, Resume) but has
-// NO image config — this template has a static text header and a static
-// "Stop promotions" quick-reply, so nothing but the body {{1}} is sent.
+// NO image config — this template has a static text header and no buttons (the
+// "Stop promotions" quick-reply was removed before re-review), so nothing but the
+// body {{1}} is sent.
 //
 // A click is NEVER silent: every send renders an inline result banner.
 

@@ -28,19 +28,21 @@ export function wsdHeaderImageUrl(): string {
 // ─────────────────────────────────────────────────────────────────────────
 // Holiday closure notice (Dec 2026) — second campaign, same shared pipeline.
 //
-// Template `olu_holiday_closure_dec2026` has a STATIC text header and a STATIC
-// "Stop promotions" quick-reply, so — unlike WSD — there is NO image header and
-// NO dynamic button. sendBroadcastTemplate only adds a header component when
-// headerImageUrl is set and a button component when buttonUrl is set, so with
-// both null it sends exactly: body {{1}} = greeting name. No sender change
-// needed. The opt-out tap is already handled by the webhook (isOptOutRequest).
+// Template `olu_holiday_closure_dec2026` has a STATIC text header and NO buttons
+// (the "Stop promotions" quick-reply was removed and the template re-reviewed),
+// so — unlike WSD — there is NO image header and NO button. sendBroadcastTemplate
+// only adds a header component when headerImageUrl is set and a button component
+// when buttonUrl is set, so with both null it sends exactly: body {{1}} = greeting
+// name. No sender change was needed either way: a quick-reply button is static and
+// never carried a component. Recipients can still opt out by TYPING stop/
+// unsubscribe, which the webhook (isOptOutRequest) handles.
 // ─────────────────────────────────────────────────────────────────────────
 export const HOLIDAY_CLOSURE_CAMPAIGN = {
   title: 'Holiday closure — Dec 2026',
   templateName: 'olu_holiday_closure_dec2026',
   language: 'en',
   bodyParams: ['{{first_name}}'], // the drain resolves {{first_name}} per recipient
-  buttonUrl: null as string | null, // static quick-reply → no button component
+  buttonUrl: null as string | null, // no buttons on this template → no button component
   // No headerImageUrl: the text header is static, so none is sent.
 }
 

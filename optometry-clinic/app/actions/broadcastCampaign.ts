@@ -145,10 +145,14 @@ export async function sendHolidayClosureToAll(confirmText: string): Promise<Send
 
   // Empty audienceFilter = all active, non-opted-out patients. priorityPatientIds
   // only reorders the queue (closure-window patients first) — it never widens it.
+  // excludeIfAlreadyReceivedTemplate skips any number that already got this exact
+  // notice (sent/delivered/read) in an earlier broadcast, test sends included, so
+  // a re-run never double-messages — reported back as skippedAlreadyReceived.
   return sendBroadcastNow({
     ...HOLIDAY_CLOSURE_CAMPAIGN,
     headerImageUrl: null,
     audienceFilter: {},
     priorityPatientIds,
+    excludeIfAlreadyReceivedTemplate: HOLIDAY_CLOSURE_CAMPAIGN.templateName,
   })
 }

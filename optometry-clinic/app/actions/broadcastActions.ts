@@ -77,10 +77,17 @@ export type SendBroadcastInput = {
   // Does not change WHO is enqueued — only the order — so it can never widen the
   // audience. Omit for no prioritisation (all recipients share send_seq = 0).
   priorityPatientIds?: string[]
+  // Cross-broadcast de-dupe. When set to a template name, any phone that already
+  // got a SUCCESSFUL send (sent/delivered/read) of THAT template in an earlier
+  // broadcast — test sends included — is skipped here, so a re-run (or a prior
+  // test) can never double-message the same number. The count skipped this way is
+  // returned as skippedAlreadyReceived. Omit to enqueue without this check (the
+  // default, so other campaigns like WSD are unaffected).
+  excludeIfAlreadyReceivedTemplate?: string | null
 }
 
 export type SendBroadcastResult =
-  | { ok: true; broadcastId: string; totalCount: number }
+  | { ok: true; broadcastId: string; totalCount: number; skippedAlreadyReceived: number }
   | { ok: false; error: string; broadcastId?: string }
 
 function adminClient() {
@@ -257,6 +264,39 @@ export async function sendBroadcastNow(input: SendBroadcastInput): Promise<SendB
   // Canonical numbers already queued — so one physical phone is enqueued once,
   // even when two patient records hold it in different formats (08… vs 234…).
   const seen = new Set<string>()
+  // How many unique numbers we skip because they already received this template.
+  let skippedAlreadyReceived = 0
+
+  // Build the set of canonical phones that already got a successful send of the
+  // de-dupe template (if requested) in any OTHER broadcast. Paged like patients,
+  // since a fully-sent blast can exceed the 1000-row read cap.
+  const alreadyReceived = new Set<string>()
+  const dedupeTemplate = input.excludeIfAlreadyReceivedTemplate?.trim() || null
+  if (dedupeTemplate) {
+    let dOffset = 0
+    // eslint-disable-next-line no-constant-condition
+    while (true) {
+      const { data: priorPage, error: priorErr } = await admin
+        .from('broadcast_recipients')
+        .select('phone, broadcasts!inner(template_name)')
+        .eq('broadcasts.template_name', dedupeTemplate)
+        .neq('broadcast_id', broadcastId) // never count the broadcast we're building
+        .in('status', ['sent', 'delivered', 'read'])
+        .order('id', { ascending: true })
+        .range(dOffset, dOffset + PAGE_SIZE - 1)
+
+      if (priorErr) {
+        return { ok: false, error: `Could not check prior sends: ${priorErr.message}`, broadcastId }
+      }
+      if (!priorPage || priorPage.length === 0) break
+      for (const row of priorPage as { phone: string | null }[]) {
+        const c = row.phone ? normalizePhone(row.phone) : null
+        if (c) alreadyReceived.add(c)
+      }
+      if (priorPage.length < PAGE_SIZE) break
+      dOffset += PAGE_SIZE
+    }
+  }
 
   try {
     // Loop pages until a short page signals the end.
@@ -282,6 +322,11 @@ export async function sendBroadcastNow(input: SendBroadcastInput): Promise<SendB
         const canon = normalizePhone(p.phone)
         if (!canon || seen.has(canon)) continue // one row per physical number
         seen.add(canon)
+        // Already got this template in an earlier broadcast → skip, count once.
+        if (alreadyReceived.has(canon)) {
+          skippedAlreadyReceived++
+          continue
+        }
         recipients.push({
           broadcast_id: broadcastId,
           patient_id: p.id,
@@ -305,7 +350,10 @@ export async function sendBroadcastNow(input: SendBroadcastInput): Promise<SendB
   if (recipients.length === 0) {
     return {
       ok: false,
-      error: 'No reachable patients matched the audience filter — nothing was queued.',
+      error:
+        skippedAlreadyReceived > 0
+          ? `Nothing to queue — all ${skippedAlreadyReceived.toLocaleString()} reachable patient(s) already received this notice.`
+          : 'No reachable patients matched the audience filter — nothing was queued.',
       broadcastId,
     }
   }
@@ -329,6 +377,7 @@ export async function sendBroadcastNow(input: SendBroadcastInput): Promise<SendB
     .update({ status: 'sending', total_count: totalCount })
     .eq('id', broadcastId)
   if (sendErr) return { ok: false, error: sendErr.message, broadcastId }
+  // (skippedAlreadyReceived is reported to the caller in the success result below.)
 
   // 5. Kick the drain once. Fire-and-forget with keepalive — the drain runs one
   //    batch then self-chains the rest, so we must NOT await the whole chain
@@ -344,7 +393,7 @@ export async function sendBroadcastNow(input: SendBroadcastInput): Promise<SendB
   }).catch((e) => console.error('broadcast drain kick failed:', e))
   await new Promise((r) => setTimeout(r, 500))
 
-  return { ok: true, broadcastId, totalCount }
+  return { ok: true, broadcastId, totalCount, skippedAlreadyReceived }
 }
 
 /**

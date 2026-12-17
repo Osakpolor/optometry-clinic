@@ -52,7 +52,10 @@ export function HolidayNotice({ recipientCount, priorityCount }: Props) {
           'success',
           kind === 'test'
             ? `Test queued to ${res.totalCount} recipient — now sending.`
-            : `Queued to ${res.totalCount.toLocaleString()} patient(s) — now sending, closure-window patients first.`,
+            : `Queued to ${res.totalCount.toLocaleString()} patient(s) — now sending, closure-window patients first.` +
+              (res.skippedAlreadyReceived > 0
+                ? ` Skipped ${res.skippedAlreadyReceived.toLocaleString()} who already received this notice.`
+                : ''),
         )
         if (kind === 'all') setConfirmText('')
       } else {

@@ -195,6 +195,12 @@ export async function GET(req: NextRequest) {
       .select('id, phone, patient_id, patients(marketing_opted_out, full_name, first_name)')
       .eq('broadcast_id', broadcast.id)
       .eq('status', 'queued')
+      // Priority first: lower send_seq drains earlier (e.g. the holiday-closure
+      // notice puts patients booked during the closure ahead of everyone else);
+      // id is the stable tie-breaker within a priority band, preserving the old
+      // "same row never re-picked" invariant. send_seq defaults to 0, so a
+      // broadcast that never set it keeps its previous id-only ordering.
+      .order('send_seq', { ascending: true })
       .order('id', { ascending: true })
       .limit(BATCH_SIZE)
 

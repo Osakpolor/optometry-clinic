@@ -24,3 +24,31 @@ const WSD_DEFAULT_IMAGE_URL =
 export function wsdHeaderImageUrl(): string {
   return process.env.BROADCAST_WSD_IMAGE_URL?.trim() || WSD_DEFAULT_IMAGE_URL
 }
+
+// ─────────────────────────────────────────────────────────────────────────
+// Holiday closure notice (Dec 2026) — second campaign, same shared pipeline.
+//
+// Template `olu_holiday_closure_dec2026` has a STATIC text header and a STATIC
+// "Stop promotions" quick-reply, so — unlike WSD — there is NO image header and
+// NO dynamic button. sendBroadcastTemplate only adds a header component when
+// headerImageUrl is set and a button component when buttonUrl is set, so with
+// both null it sends exactly: body {{1}} = greeting name. No sender change
+// needed. The opt-out tap is already handled by the webhook (isOptOutRequest).
+// ─────────────────────────────────────────────────────────────────────────
+export const HOLIDAY_CLOSURE_CAMPAIGN = {
+  title: 'Holiday closure — Dec 2026',
+  templateName: 'olu_holiday_closure_dec2026',
+  language: 'en',
+  bodyParams: ['{{first_name}}'], // the drain resolves {{first_name}} per recipient
+  buttonUrl: null as string | null, // static quick-reply → no button component
+  // No headerImageUrl: the text header is static, so none is sent.
+}
+
+// Typed exactly (case-insensitive) to unlock the holiday send-to-all button.
+// Deliberately different from the WSD phrase so muscle memory can't fire the
+// wrong blast.
+export const HOLIDAY_SEND_TO_ALL_CONFIRM_PHRASE = 'SEND HOLIDAY NOTICE'
+
+// The closure window. Patients with an appointment or a visit follow-up whose
+// date falls in [from, to] are prioritised (sent first). Inclusive both ends.
+export const HOLIDAY_CLOSURE_WINDOW = { from: '2026-12-21', to: '2027-01-02' } as const

@@ -13,11 +13,15 @@
 // header, and sending without one is rejected by Meta (#132012).
 
 import { getUserRole, canManageBroadcasts } from '@/lib/auth/roles'
+import { createAdminClient } from '@/lib/supabase/admin'
 import { sendBroadcastNow, type SendBroadcastResult } from '@/app/actions/broadcastActions'
 import {
   WSD_CAMPAIGN,
   SEND_TO_ALL_CONFIRM_PHRASE,
   wsdHeaderImageUrl,
+  HOLIDAY_CLOSURE_CAMPAIGN,
+  HOLIDAY_SEND_TO_ALL_CONFIRM_PHRASE,
+  HOLIDAY_CLOSURE_WINDOW,
 } from '@/lib/broadcast-campaign'
 
 async function assertAdmin() {
@@ -67,5 +71,84 @@ export async function sendWorldSightDayToAll(confirmText: string): Promise<SendB
     ...WSD_CAMPAIGN,
     headerImageUrl,
     audienceFilter: {},
+  })
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// Holiday closure notice (olu_holiday_closure_dec2026)
+// ─────────────────────────────────────────────────────────────────────────
+
+/**
+ * Patient ids with an appointment OR a visit follow-up date inside the closure
+ * window — the people who would otherwise show up to a closed clinic, so they
+ * are sent FIRST (send_seq = 0). Read-only, service-role (no RLS session here).
+ * Cancelled/completed appointments are excluded — nothing to warn them about.
+ */
+async function closureWindowPatientIds(): Promise<string[]> {
+  const admin = createAdminClient()
+  const { from, to } = HOLIDAY_CLOSURE_WINDOW
+  // appointment_date is a timestamptz stored at noon; use an exclusive upper
+  // bound of the day AFTER `to` so the whole last day is included.
+  const toExclusive = '2027-01-03'
+
+  const ids = new Set<string>()
+
+  const { data: appts } = await admin
+    .from('appointments')
+    .select('patient_id')
+    .gte('appointment_date', `${from}T00:00:00Z`)
+    .lt('appointment_date', `${toExclusive}T00:00:00Z`)
+    .not('status', 'in', '("cancelled","completed")')
+  for (const a of appts ?? []) if (a.patient_id) ids.add(a.patient_id as string)
+
+  const { data: fups } = await admin
+    .from('visit_records')
+    .select('patient_id')
+    .not('follow_up_date', 'is', null)
+    .gte('follow_up_date', from)
+    .lte('follow_up_date', to)
+  for (const v of fups ?? []) if (v.patient_id) ids.add(v.patient_id as string)
+
+  return [...ids]
+}
+
+/** Send the holiday notice to ONE number (the admin's own, for a live test). */
+export async function sendHolidayClosureTest(testPhone: string): Promise<SendBroadcastResult> {
+  await assertAdmin()
+
+  const phone = testPhone?.trim()
+  if (!phone) return { ok: false, error: 'Enter a test phone number first.' }
+
+  // No header image and no button for this template (static text header + static
+  // quick-reply). A single test number needs no prioritisation.
+  return sendBroadcastNow({
+    ...HOLIDAY_CLOSURE_CAMPAIGN,
+    title: `${HOLIDAY_CLOSURE_CAMPAIGN.title} (test)`,
+    headerImageUrl: null,
+    audienceFilter: { phones: [phone] },
+  })
+}
+
+/** Send the holiday notice to ALL eligible patients, closure-window patients
+ *  first. Requires the typed confirmation. */
+export async function sendHolidayClosureToAll(confirmText: string): Promise<SendBroadcastResult> {
+  await assertAdmin()
+
+  if ((confirmText ?? '').trim().toUpperCase() !== HOLIDAY_SEND_TO_ALL_CONFIRM_PHRASE) {
+    return {
+      ok: false,
+      error: `Type "${HOLIDAY_SEND_TO_ALL_CONFIRM_PHRASE}" to confirm the send to all patients.`,
+    }
+  }
+
+  const priorityPatientIds = await closureWindowPatientIds()
+
+  // Empty audienceFilter = all active, non-opted-out patients. priorityPatientIds
+  // only reorders the queue (closure-window patients first) — it never widens it.
+  return sendBroadcastNow({
+    ...HOLIDAY_CLOSURE_CAMPAIGN,
+    headerImageUrl: null,
+    audienceFilter: {},
+    priorityPatientIds,
   })
 }

@@ -71,6 +71,12 @@ export type SendBroadcastInput = {
   bodyParams?: string[]
   buttonUrl?: string | null
   audienceFilter?: AudienceFilter
+  // Patient ids to send FIRST. Recipients whose patient_id is in this set get
+  // send_seq = 0 (drained first); everyone else gets send_seq = 1. Used by the
+  // holiday-closure notice to reach patients booked during the closure first.
+  // Does not change WHO is enqueued — only the order — so it can never widen the
+  // audience. Omit for no prioritisation (all recipients share send_seq = 0).
+  priorityPatientIds?: string[]
 }
 
 export type SendBroadcastResult =
@@ -153,6 +159,10 @@ export async function sendBroadcastNow(input: SendBroadcastInput): Promise<SendB
   const headerImageUrl = input.headerImageUrl ?? null
   const buttonUrl = input.buttonUrl ?? null
   const audienceFilter: AudienceFilter = input.audienceFilter ?? {}
+  // Priority set (patient ids to drain first). A Set gives O(1) lookup per row.
+  const priorityIds = new Set(
+    Array.isArray(input.priorityPatientIds) ? input.priorityPatientIds : [],
+  )
 
   const admin = adminClient()
 
@@ -236,7 +246,13 @@ export async function sendBroadcastNow(input: SendBroadcastInput): Promise<SendB
   // 3. Enqueue recipients. Page the patients table with .range() (PostgREST
   //    caps a single read at 1000). Mandatory filters first, then the audience
   //    filter; skip any row without a valid Nigerian phone.
-  let recipients: { broadcast_id: string; patient_id: string; phone: string; status: 'queued' }[] = []
+  let recipients: {
+    broadcast_id: string
+    patient_id: string
+    phone: string
+    status: 'queued'
+    send_seq: number
+  }[] = []
   let offset = 0
   // Canonical numbers already queued — so one physical phone is enqueued once,
   // even when two patient records hold it in different formats (08… vs 234…).
@@ -271,6 +287,9 @@ export async function sendBroadcastNow(input: SendBroadcastInput): Promise<SendB
           patient_id: p.id,
           phone: p.phone, // stored raw; the drain re-formats at send time
           status: 'queued',
+          // 0 = priority (drained first), 1 = everyone else. With no priority
+          // set, all rows are 0 and ordering falls back to id (unchanged).
+          send_seq: priorityIds.has(p.id) ? 0 : 1,
         })
       }
 

@@ -52,12 +52,16 @@ export function channelInviteLine(): string {
   )
 }
 
-// Fixed festive acknowledgement reply (sent instead of calling Claude when a
-// recent holiday-notice recipient sends a short "ok/thanks/amen" message). It
+// Fixed acknowledgement reply (sent instead of calling Claude when a recent
+// holiday-notice recipient sends a short "ok/thanks/amen" message). Plain, warm
+// tone — NO festive/seasonal greeting — matching the clinic's own notice. It
 // carries the channel invite, so it also counts as that day's invite.
 export function holidayAckReply(greetingName: string): string {
   const hello = greetingName ? `Thank you, ${greetingName}!` : 'Thank you!'
-  return `${hello} 😊 Merry Christmas from all of us at Olu Eye Clinic.\n\n` + channelInviteLine()
+  return (
+    `${hello} We look forward to seeing you in the coming year. God bless you. 😊 ` +
+    channelInviteLine()
+  )
 }
 
 // Clinic-local (Lagos, WAT = UTC+1) calendar date (YYYY-MM-DD) of an instant.

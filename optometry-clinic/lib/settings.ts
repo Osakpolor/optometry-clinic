@@ -26,6 +26,7 @@ export type AppSettings = {
   test_numbers: string[]            // allowlist (any format; matched loosely)
   review_link_mode: ReviewLinkMode  // when the thank-you includes the review link
   review_link_interval_days: number // N for 'interval' mode
+  channel_invite_interval_days: number // post-holiday: min days between channel invites to one patient
 }
 
 // Safe defaults. If the table read ever fails, we FAIL OPEN to normal operation
@@ -40,6 +41,9 @@ const DEFAULTS: AppSettings = {
   // setting existed — the review ask is on). Switch to 'once'/'interval' later.
   review_link_mode: 'always',
   review_link_interval_days: 90,
+  // Once the holiday closure window ends, invite a given patient to the channel
+  // at most once per this many days. Admin-overridable via app_settings.
+  channel_invite_interval_days: 30,
 }
 
 function adminClient() {
@@ -83,6 +87,11 @@ export async function getSettings(): Promise<AppSettings> {
         (map.get('review_link_interval_days') as number) > 0
           ? Math.floor(map.get('review_link_interval_days') as number)
           : DEFAULTS.review_link_interval_days,
+      channel_invite_interval_days:
+        typeof map.get('channel_invite_interval_days') === 'number' &&
+        (map.get('channel_invite_interval_days') as number) > 0
+          ? Math.floor(map.get('channel_invite_interval_days') as number)
+          : DEFAULTS.channel_invite_interval_days,
     }
   } catch (err) {
     console.error('getSettings failed, using defaults:', err)

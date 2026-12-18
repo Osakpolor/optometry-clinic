@@ -1,4 +1,5 @@
 import { loadClinicPrompt } from './prompt-loader'
+import { CHANNEL_INVITE } from './channel-invite'
 
 type ReplyContext = {
   fromNumber: string
@@ -208,6 +209,7 @@ UNKNOWN CONTACT:
     patient_name: patientName,
     current_date: currentDate,
     is_known_patient: isKnownPatient ? 'true' : 'false',
+    channel_invite_url: CHANNEL_INVITE.url,
   })
 
   // ── Build conversation history for Claude ────────────────

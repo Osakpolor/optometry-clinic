@@ -3,8 +3,14 @@ import { createClient } from '@/lib/supabase/server'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { sendWhatsAppMessage, sendVisitThankYou } from '@/lib/whatsapp'
 import { generateClaudeReply } from '@/lib/claude-whatsapp'
-import { getPhoneVariants } from '@/lib/phone-utils'
+import { getPhoneVariants, normalizePhone } from '@/lib/phone-utils'
 import { getSettings } from '@/lib/settings'
+import {
+  holidayClosureActive,
+  channelInviteLine,
+  lagosDateISO,
+  HOLIDAY_CLOSURE_NOTICE,
+} from '@/lib/channel-invite'
 
 // Marketing opt-out detection. Button titles are controlled values, so a
 // substring match is safe there (and survives renaming "Stop promotions" →
@@ -501,22 +507,83 @@ export async function POST(req: NextRequest) {
       pendingRebook,
     })
 
+    // ── Holiday closure notice + WhatsApp-channel invite (code-driven) ──────
+    // On a known patient's FIRST reply each clinic day (Lagos), while the closure
+    // window is active, append a one-line closure notice AND the channel invite —
+    // Iris has already answered their actual question above. Later replies the
+    // same day get neither (Iris still handles closure/booking/channel questions
+    // on request, via the prompt). After the window the closure line stops and
+    // the invite falls back to once per channel_invite_interval_days. This reply
+    // path is free-form and inside the 24h window; templates, reminders and
+    // thank-yous use other senders and are untouched.
+    // Tracked by CANONICAL phone (not patient id), so unknown numbers and leads
+    // are covered too. Skip only if the number can't be canonicalised.
+    const clinicToday = lagosDateISO()
+    const phoneCanon = normalizePhone(fromNumber)
+    let replyToSend = reply
+    let stampInvite = false
+
+    if (phoneCanon) {
+      const { data: inviteRow } = await supabase
+        .from('channel_invites')
+        .select('last_sent_at')
+        .eq('phone_canon', phoneCanon)
+        .maybeSingle()
+      const lastSent = (inviteRow?.last_sent_at as string | null) ?? null
+      // "First reply of the day" proxy: the last invite/notice we appended was on
+      // an earlier Lagos day (during the window we stamp on every first-of-day).
+      const isFirstReplyToday = (lastSent ? lagosDateISO(lastSent) : null) !== clinicToday
+      const inClosureWindow = holidayClosureActive(clinicToday)
+
+      const appendClosure = inClosureWindow && isFirstReplyToday
+
+      let appendInvite: boolean
+      if (inClosureWindow) {
+        appendInvite = isFirstReplyToday // daily: once on the first reply of each day
+      } else if (!lastSent) {
+        appendInvite = true // never invited → invite now
+      } else {
+        const { channel_invite_interval_days } = await getSettings()
+        const intervalMs = channel_invite_interval_days * 24 * 60 * 60 * 1000
+        appendInvite = Date.now() - new Date(lastSent).getTime() >= intervalMs
+      }
+
+      const extras: string[] = []
+      if (appendClosure) extras.push(HOLIDAY_CLOSURE_NOTICE.sentence)
+      if (appendInvite) extras.push(channelInviteLine())
+      if (extras.length > 0) replyToSend = `${reply}\n\n${extras.join('\n\n')}`
+      stampInvite = appendInvite
+    }
+
     // ── Send to WhatsApp first, so we capture Meta's message id ──
     // The returned wa_message_id ties this outgoing line to its delivery-status
     // receipts (sent/delivered/read/failed) in message_log. kind:'iris' marks
     // it as an AI reply; patientId links it when the sender is a known patient.
-    const irisSend = await sendWhatsAppMessage(fromNumber, reply, {
+    const irisSend = await sendWhatsAppMessage(fromNumber, replyToSend, {
       kind: 'iris',
       patientId: patient?.id ?? null,
     })
 
-    // ── Save Claude's reply (tagged with the message id for status) ──
+    // ── Save exactly what we sent (closure notice / invite included) ──
     await supabase.from('whatsapp_conversations').insert({
       phone_number: fromNumber,
       role: 'assistant',
-      message: reply,
+      message: replyToSend,
       wa_message_id: irisSend.waMessageId ?? null,
     })
+
+    // ── Record the invite date by canonical phone (updated each time it's
+    //    appended). Both the "first reply of the day" check and the post-window
+    //    interval work off this. Done after the send so a thrown send doesn't
+    //    mark it prematurely.
+    if (stampInvite && phoneCanon) {
+      await supabase
+        .from('channel_invites')
+        .upsert(
+          { phone_canon: phoneCanon, last_sent_at: receivedAt, updated_at: receivedAt },
+          { onConflict: 'phone_canon' },
+        )
+    }
 
     // ── Route: REBOOK from known patient ────────────────────
     // Patients can reschedule as many times as they like.

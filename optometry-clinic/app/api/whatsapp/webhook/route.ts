@@ -5,6 +5,7 @@ import { sendWhatsAppMessage, sendVisitThankYou } from '@/lib/whatsapp'
 import { generateClaudeReply } from '@/lib/claude-whatsapp'
 import { getPhoneVariants } from '@/lib/phone-utils'
 import { getSettings } from '@/lib/settings'
+import { channelInviteActive, channelInviteLine } from '@/lib/channel-invite'
 
 // Marketing opt-out detection. Button titles are controlled values, so a
 // substring match is safe there (and survives renaming "Stop promotions" →
@@ -416,7 +417,7 @@ export async function POST(req: NextRequest) {
     // (phoneVariants / phoneOrClause computed above, before the opt-out check.)
     const { data: patientMatches } = await supabase
       .from('patients')
-      .select('id, full_name, phone, date_of_birth')
+      .select('id, full_name, phone, date_of_birth, channel_invite_sent_at')
       .or(phoneOrClause)
       .is('deleted_at', null)
       .limit(1)
@@ -501,22 +502,43 @@ export async function POST(req: NextRequest) {
       pendingRebook,
     })
 
+    // ── Holiday WhatsApp-channel invite (once per patient, free-form only) ──
+    // This reply is free-form and inside the 24h window (it answers an inbound
+    // message), so appending here can never touch templates, reminders or
+    // thank-yous (they go through other senders). Append ONLY for a known
+    // patient we can stamp, who has not been invited before, and only while the
+    // invite window is active. Clinic-local date = WAT (UTC+1).
+    const clinicToday = new Date(Date.now() + 60 * 60 * 1000).toISOString().slice(0, 10)
+    const shouldInvite =
+      !!patient && !patient.channel_invite_sent_at && channelInviteActive(clinicToday)
+    const replyToSend = shouldInvite ? `${reply}\n\n${channelInviteLine()}` : reply
+
     // ── Send to WhatsApp first, so we capture Meta's message id ──
     // The returned wa_message_id ties this outgoing line to its delivery-status
     // receipts (sent/delivered/read/failed) in message_log. kind:'iris' marks
     // it as an AI reply; patientId links it when the sender is a known patient.
-    const irisSend = await sendWhatsAppMessage(fromNumber, reply, {
+    const irisSend = await sendWhatsAppMessage(fromNumber, replyToSend, {
       kind: 'iris',
       patientId: patient?.id ?? null,
     })
 
-    // ── Save Claude's reply (tagged with the message id for status) ──
+    // ── Save Claude's reply (exactly what we sent, invite included) ──
     await supabase.from('whatsapp_conversations').insert({
       phone_number: fromNumber,
       role: 'assistant',
-      message: reply,
+      message: replyToSend,
       wa_message_id: irisSend.waMessageId ?? null,
     })
+
+    // ── Stamp the invite ONCE so it is never appended again ──
+    // Tied to having appended it, and done after the send so a thrown send does
+    // not mark a patient as invited prematurely.
+    if (shouldInvite && patient) {
+      await supabase
+        .from('patients')
+        .update({ channel_invite_sent_at: receivedAt })
+        .eq('id', patient.id)
+    }
 
     // ── Route: REBOOK from known patient ────────────────────
     // Patients can reschedule as many times as they like.

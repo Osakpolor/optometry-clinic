@@ -14,6 +14,7 @@ type ClinicConfig = {
   patient_name: string
   current_date: string       // e.g. "Monday, 6 October 2025" — injected so Iris knows today's real date
   is_known_patient: string   // "true" | "false" — tells Iris not to ask registered patients for their name
+  channel_invite_url: string // WhatsApp channel link (from lib/channel-invite), so the URL lives in one place
 }
 
 export async function loadClinicPrompt(
@@ -45,6 +46,7 @@ export async function loadClinicPrompt(
     .replace(/{{patient_name}}/g, config.patient_name)
     .replace(/{{current_date}}/g, config.current_date)
     .replace(/{{is_known_patient}}/g, config.is_known_patient)
+    .replace(/{{channel_invite_url}}/g, config.channel_invite_url)
 
   return compiled
 }

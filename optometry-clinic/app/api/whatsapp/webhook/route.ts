@@ -5,7 +5,12 @@ import { sendWhatsAppMessage, sendVisitThankYou } from '@/lib/whatsapp'
 import { generateClaudeReply } from '@/lib/claude-whatsapp'
 import { getPhoneVariants } from '@/lib/phone-utils'
 import { getSettings } from '@/lib/settings'
-import { channelInviteActive, channelInviteLine } from '@/lib/channel-invite'
+import {
+  holidayClosureActive,
+  channelInviteLine,
+  lagosDateISO,
+  HOLIDAY_CLOSURE_NOTICE,
+} from '@/lib/channel-invite'
 
 // Marketing opt-out detection. Button titles are controlled values, so a
 // substring match is safe there (and survives renaming "Stop promotions" →
@@ -502,16 +507,45 @@ export async function POST(req: NextRequest) {
       pendingRebook,
     })
 
-    // ── Holiday WhatsApp-channel invite (once per patient, free-form only) ──
-    // This reply is free-form and inside the 24h window (it answers an inbound
-    // message), so appending here can never touch templates, reminders or
-    // thank-yous (they go through other senders). Append ONLY for a known
-    // patient we can stamp, who has not been invited before, and only while the
-    // invite window is active. Clinic-local date = WAT (UTC+1).
-    const clinicToday = new Date(Date.now() + 60 * 60 * 1000).toISOString().slice(0, 10)
-    const shouldInvite =
-      !!patient && !patient.channel_invite_sent_at && channelInviteActive(clinicToday)
-    const replyToSend = shouldInvite ? `${reply}\n\n${channelInviteLine()}` : reply
+    // ── Holiday closure notice + WhatsApp-channel invite (code-driven) ──────
+    // On a known patient's FIRST reply each clinic day (Lagos), while the closure
+    // window is active, append a one-line closure notice AND the channel invite —
+    // Iris has already answered their actual question above. Later replies the
+    // same day get neither (Iris still handles closure/booking/channel questions
+    // on request, via the prompt). After the window the closure line stops and
+    // the invite falls back to once per channel_invite_interval_days. This reply
+    // path is free-form and inside the 24h window; templates, reminders and
+    // thank-yous use other senders and are untouched.
+    const clinicToday = lagosDateISO()
+    let replyToSend = reply
+    let stampInvite = false
+
+    if (patient) {
+      const lastSent = (patient.channel_invite_sent_at as string | null) ?? null
+      // "First reply of the day" proxy: the last invite/notice we appended was on
+      // an earlier Lagos day (during the window we stamp on every first-of-day).
+      const isFirstReplyToday = (lastSent ? lagosDateISO(lastSent) : null) !== clinicToday
+      const inClosureWindow = holidayClosureActive(clinicToday)
+
+      const appendClosure = inClosureWindow && isFirstReplyToday
+
+      let appendInvite: boolean
+      if (inClosureWindow) {
+        appendInvite = isFirstReplyToday // daily: once on the first reply of each day
+      } else if (!lastSent) {
+        appendInvite = true // never invited → invite now
+      } else {
+        const { channel_invite_interval_days } = await getSettings()
+        const intervalMs = channel_invite_interval_days * 24 * 60 * 60 * 1000
+        appendInvite = Date.now() - new Date(lastSent).getTime() >= intervalMs
+      }
+
+      const extras: string[] = []
+      if (appendClosure) extras.push(HOLIDAY_CLOSURE_NOTICE.sentence)
+      if (appendInvite) extras.push(channelInviteLine())
+      if (extras.length > 0) replyToSend = `${reply}\n\n${extras.join('\n\n')}`
+      stampInvite = appendInvite
+    }
 
     // ── Send to WhatsApp first, so we capture Meta's message id ──
     // The returned wa_message_id ties this outgoing line to its delivery-status
@@ -522,7 +556,7 @@ export async function POST(req: NextRequest) {
       patientId: patient?.id ?? null,
     })
 
-    // ── Save Claude's reply (exactly what we sent, invite included) ──
+    // ── Save exactly what we sent (closure notice / invite included) ──
     await supabase.from('whatsapp_conversations').insert({
       phone_number: fromNumber,
       role: 'assistant',
@@ -530,10 +564,10 @@ export async function POST(req: NextRequest) {
       wa_message_id: irisSend.waMessageId ?? null,
     })
 
-    // ── Stamp the invite ONCE so it is never appended again ──
-    // Tied to having appended it, and done after the send so a thrown send does
-    // not mark a patient as invited prematurely.
-    if (shouldInvite && patient) {
+    // ── Record the invite date (updated each time it's appended). Both the
+    //    "first reply of the day" check and the post-window interval work off
+    //    this. Done after the send so a thrown send doesn't mark it prematurely.
+    if (stampInvite && patient) {
       await supabase
         .from('patients')
         .update({ channel_invite_sent_at: receivedAt })

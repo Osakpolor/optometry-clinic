@@ -23,6 +23,12 @@ export const CHANNEL_INVITE = {
     'https://whatsapp.com/channel/0029VbDpz0Y5Ejy4stoTK510',
 } as const
 
+// The broadcast template name of the holiday closure notice. Used to detect
+// whether a sender received it recently (drives the acknowledgement shortcut and
+// the closure-line gating). Env-overridable so it is not hard-coded in two files.
+export const HOLIDAY_NOTICE_TEMPLATE =
+  process.env.HOLIDAY_NOTICE_TEMPLATE?.trim() || 'olu_holiday_closure_dec2026'
+
 // The holiday closure notice window + the exact one-line sentence Iris appends.
 export const HOLIDAY_CLOSURE_NOTICE = {
   from: process.env.HOLIDAY_CLOSURE_FROM?.trim() || '2026-12-18',
@@ -43,6 +49,18 @@ export function channelInviteLine(): string {
   return (
     'Follow our WhatsApp channel for clinic updates and eye-health tips:\n' +
     CHANNEL_INVITE.url
+  )
+}
+
+// Fixed acknowledgement reply (sent instead of calling Claude when a recent
+// holiday-notice recipient sends a short "ok/thanks/amen" message). Plain, warm
+// tone — NO festive/seasonal greeting — matching the clinic's own notice. It
+// carries the channel invite, so it also counts as that day's invite.
+export function holidayAckReply(greetingName: string): string {
+  const hello = greetingName ? `Thank you, ${greetingName}!` : 'Thank you!'
+  return (
+    `${hello} We look forward to seeing you in the coming year. God bless you. 😊 ` +
+    channelInviteLine()
   )
 }
 

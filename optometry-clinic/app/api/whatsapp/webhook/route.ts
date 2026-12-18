@@ -5,11 +5,21 @@ import { sendWhatsAppMessage, sendVisitThankYou } from '@/lib/whatsapp'
 import { generateClaudeReply } from '@/lib/claude-whatsapp'
 import { getPhoneVariants, normalizePhone } from '@/lib/phone-utils'
 import { getSettings } from '@/lib/settings'
+import { firstName } from '@/lib/names'
+import { toWhatsAppBold } from '@/lib/whatsapp-format'
+import {
+  isShortAcknowledgement,
+  looksAutomated,
+  isRealQuestion,
+  isAboutVisiting,
+} from '@/lib/iris-message-filters'
 import {
   holidayClosureActive,
   channelInviteLine,
   lagosDateISO,
   HOLIDAY_CLOSURE_NOTICE,
+  HOLIDAY_NOTICE_TEMPLATE,
+  holidayAckReply,
 } from '@/lib/channel-invite'
 
 // Marketing opt-out detection. Button titles are controlled values, so a
@@ -395,6 +405,15 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ status: 'ok' })
     }
 
+    // ── Ignore automated greetings / away messages / sales broadcasts ────────
+    // Still logged above; we simply never reply to a WhatsApp Business auto-reply
+    // or an obvious promo broadcast. Checked before the debounce so we don't even
+    // wait on them. (The patterns don't match normal patient messages.)
+    if (looksAutomated(messageText)) {
+      console.log(`🤖 Automated/promo message from ${fromNumber} — logged, no reply.`)
+      return NextResponse.json({ status: 'ok' })
+    }
+
     // ── Record message arrival time ──────────────────────────
     await supabase
       .from('whatsapp_pending_replies')
@@ -440,6 +459,93 @@ export async function POST(req: NextRequest) {
         .limit(1)
 
       lead = leadMatches?.[0] ?? null
+    }
+
+    // ── Holiday reply tuning: shared per-phone state, read once ─────────────
+    const clinicToday = lagosDateISO()
+    const phoneCanon = normalizePhone(fromNumber)
+
+    let inviteLastSent: string | null = null
+    let ackAlreadySent = false
+    if (phoneCanon) {
+      const { data: inviteRow } = await supabase
+        .from('channel_invites')
+        .select('last_sent_at, ack_reply_sent_at')
+        .eq('phone_canon', phoneCanon)
+        .maybeSingle()
+      inviteLastSent = (inviteRow?.last_sent_at as string | null) ?? null
+      ackAlreadySent = !!inviteRow?.ack_reply_sent_at
+    }
+
+    // Did this sender receive the holiday closure notice in the last 48h? (A
+    // sent/delivered/read broadcast of the holiday template to this number.)
+    let receivedHolidayNotice48h = false
+    {
+      const cutoff48 = new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString()
+      const { data: noticeRows } = await supabase
+        .from('broadcast_recipients')
+        .select('id, broadcasts!inner(template_name)')
+        .in('phone', phoneVariants)
+        .eq('broadcasts.template_name', HOLIDAY_NOTICE_TEMPLATE)
+        .in('status', ['sent', 'delivered', 'read'])
+        .gte('sent_at', cutoff48)
+        .limit(1)
+      receivedHolidayNotice48h = (noticeRows?.length ?? 0) > 0
+    }
+
+    // ── (1) One-time holiday acknowledgement — skip Claude entirely ─────────
+    // Recent notice recipient + a short "ok / thanks / amen / emoji" reply → one
+    // fixed festive line (with the channel invite), once per sender. A second
+    // acknowledgement gets no reply at all.
+    if (receivedHolidayNotice48h && isShortAcknowledgement(messageText)) {
+      if (ackAlreadySent) {
+        console.log(`🙏 Second acknowledgement from ${fromNumber} — no reply.`)
+        return NextResponse.json({ status: 'ok' })
+      }
+      const greeting = firstName(patient?.full_name ?? lead?.full_name ?? '')
+      const ackReply = toWhatsAppBold(holidayAckReply(greeting))
+      const ackSend = await sendWhatsAppMessage(fromNumber, ackReply, {
+        kind: 'iris',
+        patientId: patient?.id ?? null,
+      })
+      await supabase.from('whatsapp_conversations').insert({
+        phone_number: fromNumber,
+        role: 'assistant',
+        message: ackReply,
+        wa_message_id: ackSend.waMessageId ?? null,
+      })
+      if (phoneCanon) {
+        // The ack carries the channel link, so it also counts as today's invite.
+        await supabase.from('channel_invites').upsert(
+          {
+            phone_canon: phoneCanon,
+            ack_reply_sent_at: receivedAt,
+            last_sent_at: receivedAt,
+            updated_at: receivedAt,
+          },
+          { onConflict: 'phone_canon' },
+        )
+      }
+      console.log(`🎄 Holiday acknowledgement reply sent to ${fromNumber}`)
+      return NextResponse.json({ status: 'ok' })
+    }
+
+    // ── (2b) Loop guard ─────────────────────────────────────────────────────
+    // No more than 2 Iris replies to the same number within 10 minutes unless a
+    // real question comes in between. (Auto/promo messages are already dropped
+    // before the debounce.)
+    if (!isRealQuestion(messageText)) {
+      const since10 = new Date(Date.now() - 10 * 60 * 1000).toISOString()
+      const { count: recentReplies } = await supabase
+        .from('whatsapp_conversations')
+        .select('id', { count: 'exact', head: true })
+        .eq('phone_number', fromNumber)
+        .eq('role', 'assistant')
+        .gte('created_at', since10)
+      if ((recentReplies ?? 0) >= 2) {
+        console.log(`🔁 Loop guard: ${recentReplies} replies to ${fromNumber} in 10m, no question — skipping.`)
+        return NextResponse.json({ status: 'ok' })
+      }
     }
 
     let recentVisit = null
@@ -517,25 +623,24 @@ export async function POST(req: NextRequest) {
     // path is free-form and inside the 24h window; templates, reminders and
     // thank-yous use other senders and are untouched.
     // Tracked by CANONICAL phone (not patient id), so unknown numbers and leads
-    // are covered too. Skip only if the number can't be canonicalised.
-    const clinicToday = lagosDateISO()
-    const phoneCanon = normalizePhone(fromNumber)
-    let replyToSend = reply
+    // are covered too. clinicToday / phoneCanon / inviteLastSent were read once
+    // above; reuse them here. (5) Every outgoing Iris reply is WhatsApp-bolded.
+    let replyToSend = toWhatsAppBold(reply)
     let stampInvite = false
 
     if (phoneCanon) {
-      const { data: inviteRow } = await supabase
-        .from('channel_invites')
-        .select('last_sent_at')
-        .eq('phone_canon', phoneCanon)
-        .maybeSingle()
-      const lastSent = (inviteRow?.last_sent_at as string | null) ?? null
+      const lastSent = inviteLastSent
       // "First reply of the day" proxy: the last invite/notice we appended was on
       // an earlier Lagos day (during the window we stamp on every first-of-day).
       const isFirstReplyToday = (lastSent ? lagosDateISO(lastSent) : null) !== clinicToday
       const inClosureWindow = holidayClosureActive(clinicToday)
 
-      const appendClosure = inClosureWindow && isFirstReplyToday
+      // (3) Closure line only if they did NOT get the notice in the last 48h, OR
+      // they're asking about visiting / booking / opening times.
+      const appendClosure =
+        inClosureWindow &&
+        isFirstReplyToday &&
+        (!receivedHolidayNotice48h || isAboutVisiting(messageText))
 
       let appendInvite: boolean
       if (inClosureWindow) {
@@ -551,7 +656,7 @@ export async function POST(req: NextRequest) {
       const extras: string[] = []
       if (appendClosure) extras.push(HOLIDAY_CLOSURE_NOTICE.sentence)
       if (appendInvite) extras.push(channelInviteLine())
-      if (extras.length > 0) replyToSend = `${reply}\n\n${extras.join('\n\n')}`
+      if (extras.length > 0) replyToSend = `${replyToSend}\n\n${extras.join('\n\n')}`
       stampInvite = appendInvite
     }
 

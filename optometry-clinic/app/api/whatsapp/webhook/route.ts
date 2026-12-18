@@ -3,7 +3,7 @@ import { createClient } from '@/lib/supabase/server'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { sendWhatsAppMessage, sendVisitThankYou } from '@/lib/whatsapp'
 import { generateClaudeReply } from '@/lib/claude-whatsapp'
-import { getPhoneVariants } from '@/lib/phone-utils'
+import { getPhoneVariants, normalizePhone } from '@/lib/phone-utils'
 import { getSettings } from '@/lib/settings'
 import {
   holidayClosureActive,
@@ -422,7 +422,7 @@ export async function POST(req: NextRequest) {
     // (phoneVariants / phoneOrClause computed above, before the opt-out check.)
     const { data: patientMatches } = await supabase
       .from('patients')
-      .select('id, full_name, phone, date_of_birth, channel_invite_sent_at')
+      .select('id, full_name, phone, date_of_birth')
       .or(phoneOrClause)
       .is('deleted_at', null)
       .limit(1)
@@ -516,12 +516,20 @@ export async function POST(req: NextRequest) {
     // the invite falls back to once per channel_invite_interval_days. This reply
     // path is free-form and inside the 24h window; templates, reminders and
     // thank-yous use other senders and are untouched.
+    // Tracked by CANONICAL phone (not patient id), so unknown numbers and leads
+    // are covered too. Skip only if the number can't be canonicalised.
     const clinicToday = lagosDateISO()
+    const phoneCanon = normalizePhone(fromNumber)
     let replyToSend = reply
     let stampInvite = false
 
-    if (patient) {
-      const lastSent = (patient.channel_invite_sent_at as string | null) ?? null
+    if (phoneCanon) {
+      const { data: inviteRow } = await supabase
+        .from('channel_invites')
+        .select('last_sent_at')
+        .eq('phone_canon', phoneCanon)
+        .maybeSingle()
+      const lastSent = (inviteRow?.last_sent_at as string | null) ?? null
       // "First reply of the day" proxy: the last invite/notice we appended was on
       // an earlier Lagos day (during the window we stamp on every first-of-day).
       const isFirstReplyToday = (lastSent ? lagosDateISO(lastSent) : null) !== clinicToday
@@ -564,14 +572,17 @@ export async function POST(req: NextRequest) {
       wa_message_id: irisSend.waMessageId ?? null,
     })
 
-    // ── Record the invite date (updated each time it's appended). Both the
-    //    "first reply of the day" check and the post-window interval work off
-    //    this. Done after the send so a thrown send doesn't mark it prematurely.
-    if (stampInvite && patient) {
+    // ── Record the invite date by canonical phone (updated each time it's
+    //    appended). Both the "first reply of the day" check and the post-window
+    //    interval work off this. Done after the send so a thrown send doesn't
+    //    mark it prematurely.
+    if (stampInvite && phoneCanon) {
       await supabase
-        .from('patients')
-        .update({ channel_invite_sent_at: receivedAt })
-        .eq('id', patient.id)
+        .from('channel_invites')
+        .upsert(
+          { phone_canon: phoneCanon, last_sent_at: receivedAt, updated_at: receivedAt },
+          { onConflict: 'phone_canon' },
+        )
     }
 
     // ── Route: REBOOK from known patient ────────────────────

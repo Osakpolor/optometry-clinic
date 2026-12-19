@@ -15,7 +15,7 @@ import { createClient } from '@/lib/supabase/client'
 import type { ConversationThread } from '@/app/actions/getConversations'
 import { getConversationMessages, type ThreadContext } from '@/app/actions/getConversations'
 import { sendStaffReply } from '@/app/actions/sendStaffReply'
-import { handBackToIris, takeOverConversation, markThreadRead } from '@/app/actions/conversationControl'
+import { handBackToIris, takeOverConversation, markThreadRead, resolveNeedsStaff } from '@/app/actions/conversationControl'
 import { sendManualReminder } from '@/app/actions/sendManualTemplate'
 import type { RoleAccess } from '@/lib/conversationAccess'
 
@@ -134,6 +134,8 @@ export function ConversationsView({
                   lastMessageRole: row.role,
                   humanControlled: false,
                   hasUnread: row.role === 'user',
+                  needsStaff: false,
+                  needsStaffReason: null,
                 },
                 ...prev,
               ]
@@ -251,6 +253,15 @@ export function ConversationsView({
     setThreads(prev => prev.map(x => x.phoneNumber === selected.phoneNumber ? { ...x, humanControlled: false } : x))
   }
 
+  async function onResolveNeedsStaff() {
+    if (!selected) return
+    await resolveNeedsStaff(selected.phoneNumber)
+    setCtx(prev => (prev ? { ...prev, needsStaff: false, needsStaffReason: null } : prev))
+    setThreads(prev => prev.map(x =>
+      x.phoneNumber === selected.phoneNumber ? { ...x, needsStaff: false, needsStaffReason: null } : x
+    ))
+  }
+
   return (
     <div className="grid grid-cols-1 md:grid-cols-[340px_1fr] gap-4 h-[calc(100vh-240px)] min-h-[440px]">
       {/* ── Thread list ── */}
@@ -315,6 +326,7 @@ export function ConversationsView({
                       {t.kind === 'lead' && <span className="text-[10px] px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200">Lead</span>}
                       {t.kind === 'unknown' && <span className="text-[10px] px-1.5 py-0.5 rounded bg-gray-100 text-gray-500 border border-gray-200">Unknown</span>}
                       {t.humanControlled && <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200">Staff</span>}
+                      {t.needsStaff && <span className="text-[10px] px-1.5 py-0.5 rounded bg-red-50 text-red-700 border border-red-200">Needs staff</span>}
                       <span className="text-xs text-muted-foreground truncate">{t.lastMessagePreview}</span>
                     </div>
                   </button>
@@ -366,6 +378,22 @@ export function ConversationsView({
                       Take over
                     </button>
                   </>
+                )}
+              </div>
+            )}
+
+            {canFull && ctx?.needsStaff && (
+              <div className="px-4 py-2 border-b bg-red-50 shrink-0 flex items-center justify-between gap-2 text-xs">
+                <span className="text-red-700 min-w-0">
+                  🚩 Flagged for staff{ctx.needsStaffReason ? ` — ${ctx.needsStaffReason}` : ''}
+                </span>
+                {access?.can_reply && (
+                  <button
+                    onClick={onResolveNeedsStaff}
+                    className="shrink-0 px-2 py-1 rounded border border-red-300 text-red-700 font-medium hover:bg-red-100"
+                  >
+                    Mark handled
+                  </button>
                 )}
               </div>
             )}

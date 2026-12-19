@@ -34,6 +34,8 @@ export type ConversationThread = {
   lastMessageRole: string
   humanControlled: boolean
   hasUnread: boolean
+  needsStaff: boolean
+  needsStaffReason: string | null
 }
 
 export async function getConversationThreads(): Promise<{
@@ -66,7 +68,7 @@ export async function getConversationThreads(): Promise<{
   const [{ data: patients }, { data: leads }, { data: controls }, reads] = await Promise.all([
     supabase.from('patients').select('id, full_name, phone, phone2').is('deleted_at', null),
     supabase.from('leads').select('full_name, phone'),
-    admin().from('conversation_controls').select('phone_number, human_controlled'),
+    admin().from('conversation_controls').select('phone_number, human_controlled, needs_staff, needs_staff_reason'),
     staff
       ? admin().from('conversation_reads').select('phone_number, last_read_at').eq('staff_id', staff.id)
       : Promise.resolve({ data: [] as any[] }),
@@ -80,8 +82,16 @@ export async function getConversationThreads(): Promise<{
   const leadByCore = new Map<string, string>()
   for (const l of leads ?? []) if (l.phone) leadByCore.set(phoneCore(l.phone), l.full_name)
 
-  const controlByPhone = new Map<string, boolean>()
-  for (const c of controls ?? []) controlByPhone.set(c.phone_number, !!c.human_controlled)
+  const controlByPhone = new Map<
+    string,
+    { human: boolean; needsStaff: boolean; needsStaffReason: string | null }
+  >()
+  for (const c of controls ?? [])
+    controlByPhone.set(c.phone_number, {
+      human: !!c.human_controlled,
+      needsStaff: !!(c as any).needs_staff,
+      needsStaffReason: ((c as any).needs_staff_reason as string | null) ?? null,
+    })
 
   const readByPhone = new Map<string, string>()
   for (const r of (reads as any).data ?? []) readByPhone.set(r.phone_number, r.last_read_at)
@@ -95,6 +105,7 @@ export async function getConversationThreads(): Promise<{
     const lastInbound = msgs.find(m => m.role === 'user')
     const readAt = readByPhone.get(phone)
     const hasUnread = !!lastInbound && (!readAt || new Date(lastInbound.created_at) > new Date(readAt))
+    const control = controlByPhone.get(phone)
 
     threads.push({
       phoneNumber: phone,
@@ -106,8 +117,10 @@ export async function getConversationThreads(): Promise<{
       messageCount: msgs.length,
       lastMessagePreview: last.message?.slice(0, 80) ?? '',
       lastMessageRole: last.role,
-      humanControlled: controlByPhone.get(phone) ?? false,
+      humanControlled: control?.human ?? false,
       hasUnread,
+      needsStaff: control?.needsStaff ?? false,
+      needsStaffReason: control?.needsStaffReason ?? null,
     })
   }
 
@@ -121,6 +134,8 @@ export type ThreadContext = {
   humanControlled: boolean
   controlledBy: string | null
   canReply: boolean
+  needsStaff?: boolean
+  needsStaffReason?: string | null
   restricted?: boolean
   error?: string
 }
@@ -150,7 +165,7 @@ export async function getConversationMessages(phoneNumber: string): Promise<Thre
       .maybeSingle(),
     admin()
       .from('conversation_controls')
-      .select('human_controlled, controlled_by')
+      .select('human_controlled, controlled_by, needs_staff, needs_staff_reason')
       .eq('phone_number', phoneNumber)
       .maybeSingle(),
   ])
@@ -202,5 +217,7 @@ export async function getConversationMessages(phoneNumber: string): Promise<Thre
     humanControlled: controlRes.data?.human_controlled ?? false,
     controlledBy: controlRes.data?.controlled_by ?? null,
     canReply: access.can_reply,
+    needsStaff: !!(controlRes.data as any)?.needs_staff,
+    needsStaffReason: ((controlRes.data as any)?.needs_staff_reason as string | null) ?? null,
   }
 }

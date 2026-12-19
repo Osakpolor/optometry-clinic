@@ -77,11 +77,15 @@ export type AppointmentCancelResult = {
   reason?: string
 } | null
 
+// Iris raised the conversation for a human (complaint / feedback / can't handle).
+export type NeedsStaffResult = { reason: string } | null
+
 export async function generateClaudeReply(ctx: ReplyContext): Promise<{
   reply: string
   booking: BookingResult
   rebook: RebookResult
   appointment_cancelled: AppointmentCancelResult
+  needs_staff: NeedsStaffResult
 }> {
   const { messageText, patient, lead, allVisits, conversationHistory, upcomingAppointments, pendingRebook } = ctx
 
@@ -257,6 +261,7 @@ UNKNOWN CONTACT:
       booking: null,
       rebook: null,
       appointment_cancelled: null,
+      needs_staff: null,
     }
   }
 
@@ -266,12 +271,14 @@ UNKNOWN CONTACT:
   const booking = isKnownPatient ? null : extractBookingFromReply(fullReply)
   const rebook = isKnownPatient ? extractRebookFromReply(fullReply) : null
   const appointment_cancelled = extractCancellationFromReply(fullReply)
+  const needs_staff = extractNeedsStaffFromReply(fullReply)
 
   // Strip all hidden blocks from the reply sent to the patient
   const cleanReply = fullReply
     .replace(/\[BOOKING_CONFIRMED\][\s\S]*?\[\/BOOKING_CONFIRMED\]/g, '')
     .replace(/\[REBOOK_REQUEST\][\s\S]*?\[\/REBOOK_REQUEST\]/g, '')
     .replace(/\[APPOINTMENT_CANCELLED\][\s\S]*?\[\/APPOINTMENT_CANCELLED\]/g, '')
+    .replace(/\[NEEDS_STAFF\][\s\S]*?\[\/NEEDS_STAFF\]/g, '')
     .trim()
 
   return {
@@ -279,6 +286,7 @@ UNKNOWN CONTACT:
     booking,
     rebook,
     appointment_cancelled,
+    needs_staff,
   }
 }
 
@@ -312,4 +320,13 @@ export function extractCancellationFromReply(fullReply: string): AppointmentCanc
   } catch {
     return null
   }
+}
+
+// [NEEDS_STAFF] carries a short free-text reason (not JSON) — the inner text is
+// the reason. An empty block still flags the thread, with a generic reason.
+export function extractNeedsStaffFromReply(fullReply: string): NeedsStaffResult {
+  const match = fullReply.match(/\[NEEDS_STAFF\]([\s\S]*?)\[\/NEEDS_STAFF\]/)
+  if (!match) return null
+  const reason = match[1].trim().slice(0, 300)
+  return { reason: reason || 'Flagged by Iris' }
 }

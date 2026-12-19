@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { createAdminClient } from '@/lib/supabase/admin'
-import { sendWhatsAppMessage, sendVisitThankYou } from '@/lib/whatsapp'
+import { sendWhatsAppMessage, sendVisitThankYou, formatNigerianPhone } from '@/lib/whatsapp'
 import { generateClaudeReply } from '@/lib/claude-whatsapp'
 import { getPhoneVariants, normalizePhone } from '@/lib/phone-utils'
 import { getSettings } from '@/lib/settings'
@@ -12,6 +12,7 @@ import {
   looksAutomated,
   isRealQuestion,
   isAboutVisiting,
+  claimsHandoffToStaff,
 } from '@/lib/iris-message-filters'
 import {
   holidayClosureActive,
@@ -601,7 +602,7 @@ export async function POST(req: NextRequest) {
       .limit(20)
 
     // ── Generate Claude reply ────────────────────────────────
-    const { reply, booking, rebook, appointment_cancelled } = await generateClaudeReply({
+    const { reply, booking, rebook, appointment_cancelled, needs_staff } = await generateClaudeReply({
       fromNumber,
       messageText,
       patient: patient ?? null,
@@ -688,6 +689,28 @@ export async function POST(req: NextRequest) {
           { phone_canon: phoneCanon, last_sent_at: receivedAt, updated_at: receivedAt },
           { onConflict: 'phone_canon' },
         )
+    }
+
+    // ── Flag the conversation for staff ─────────────────────────────────────
+    // Set when Iris explicitly raised it ([NEEDS_STAFF]) OR when her visible
+    // reply claims a handoff — so she can never promise "I've passed this on"
+    // without the flag actually being set. Updates only the needs_staff columns
+    // (onConflict keeps any human-takeover state on the row). The phone key
+    // matches the thread key used by the Conversations list.
+    if (needs_staff || claimsHandoffToStaff(reply)) {
+      const controlPhone = formatNigerianPhone(fromNumber) ?? fromNumber
+      await supabase.from('conversation_controls').upsert(
+        {
+          phone_number: controlPhone,
+          needs_staff: true,
+          needs_staff_reason:
+            needs_staff?.reason ?? 'Iris told the patient their message was passed on',
+          needs_staff_at: receivedAt,
+          updated_at: receivedAt,
+        },
+        { onConflict: 'phone_number' },
+      )
+      console.log(`📌 Needs-staff flag set for ${fromNumber}`)
     }
 
     // ── Route: REBOOK from known patient ────────────────────

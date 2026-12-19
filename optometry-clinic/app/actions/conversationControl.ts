@@ -62,6 +62,29 @@ export async function handBackToIris(
   return { ok: true }
 }
 
+// Clear the "needs staff" flag once a human has handled the conversation.
+// Requires reply permission (same bar as taking over a thread).
+export async function resolveNeedsStaff(
+  phoneNumber: string
+): Promise<{ ok: boolean; error?: string }> {
+  const staff = await getCurrentStaff()
+  if (!staff) return { ok: false, error: 'Not signed in' }
+  const access = await resolveAccess(staff.role)
+  if (!access.can_reply) return { ok: false, error: 'No permission' }
+
+  const to = formatNigerianPhone(phoneNumber) ?? phoneNumber.replace(/\D/g, '')
+  await admin()
+    .from('conversation_controls')
+    .update({
+      needs_staff: false,
+      needs_staff_reason: null,
+      needs_staff_at: null,
+      updated_at: new Date().toISOString(),
+    })
+    .eq('phone_number', to)
+  return { ok: true }
+}
+
 // Mark a thread read for the current staff member (per-person unread state).
 export async function markThreadRead(
   phoneNumber: string

@@ -77,3 +77,22 @@ export function looksAutomated(text: string): boolean {
   if (!text) return false
   return AUTO_PATTERNS.some((r) => r.test(text)) || SALES_PATTERNS.some((r) => r.test(text))
 }
+
+// Does Iris's OWN reply claim she handed the matter to a human? Used as an
+// integrity safeguard: if she makes this promise, the conversation is flagged
+// "needs staff" so the claim is actually true — she can never promise a handoff
+// that didn't happen.
+const HANDOFF_CLAIM_PATTERNS: RegExp[] = [
+  /passed (it|this|that|them)?\s*(on|along)/i,
+  /pass(ing|ed)?\s+(it|this|that)?\s*(on|along)?\s*to (the )?(team|staff|doctor|optometrist|management)/i,
+  /forward(ed|ing)?\s+.{0,24}\bto (the )?(team|staff|doctor|management)/i,
+  /flag(ged|ging)?\s+.{0,24}\bfor (the )?(team|staff|doctor)/i,
+  /(notified|told|informed|alerted|let)\s+(the )?(team|staff|doctor|management)\s*(know)?/i,
+  /(the )?(team|staff|doctor|management|someone|a member of (the )?team)\s+will\s+(get back to you|be in touch|reach out|follow up|look into|contact you)/i,
+  /\bescalat(e|ed|ing)\b/i,
+]
+
+export function claimsHandoffToStaff(text: string): boolean {
+  if (!text) return false
+  return HANDOFF_CLAIM_PATTERNS.some((r) => r.test(text))
+}
